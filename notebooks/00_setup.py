@@ -23,7 +23,7 @@ dbutils.widgets.text("storage_account", "", "2. storage_account")
 dbutils.widgets.text("sql_host", "", "3. sql_host")
 dbutils.widgets.text("sql_db", "retail_erp", "4. sql_db")
 dbutils.widgets.text("sql_user", "c360admin", "5. sql_user")
-dbutils.widgets.text("sql_password", "", "6. sql_password")
+dbutils.widgets.text("sql_password", "", "6. sql_password (blank on re-runs)")
 dbutils.widgets.text("catalog", "", "(optional) catalog name")
 
 # COMMAND ----------
@@ -34,7 +34,7 @@ from databricks.sdk import WorkspaceClient
 w = WorkspaceClient()
 v = {k: dbutils.widgets.get(k).strip() for k in
      ["access_connector_id", "storage_account", "sql_host", "sql_db", "sql_user", "sql_password", "catalog"]}
-missing = [k for k in ["access_connector_id", "storage_account", "sql_host", "sql_password"] if not v[k]]
+missing = [k for k in ["access_connector_id", "storage_account", "sql_host"] if not v[k]]
 assert not missing, f"Fill in the widgets first: {missing} (run ./show_values.sh in Cloud Shell)"
 
 storage = v["storage_account"]
@@ -55,8 +55,11 @@ print("Catalog for this workshop:", CATALOG)
 
 if SCOPE not in [s.name for s in w.secrets.list_scopes()]:
     w.secrets.create_scope(scope=SCOPE)
-w.secrets.put_secret(scope=SCOPE, key="sql_password", string_value=v["sql_password"])
-results.append(("Secret scope", SCOPE, "✅"))
+if v["sql_password"]:
+    w.secrets.put_secret(scope=SCOPE, key="sql_password", string_value=v["sql_password"])
+else:  # re-run: keep the password stored the first time
+    assert "sql_password" in [k.key for k in w.secrets.list_secrets(SCOPE)], "Fill in the sql_password widget."
+results.append(("Secret scope", f"{SCOPE} (key sql_password)", "✅"))
 
 # COMMAND ----------
 
