@@ -3,12 +3,8 @@
 # MAGIC # 04 · Hand the answer back to Azure (reverse ETL → Azure SQL)
 # MAGIC
 # MAGIC The CRM / marketing team already works in Azure SQL (apps, Power BI, Excel). We **write `retention_targets` into
-# MAGIC their database** as `dbo.retention_targets`. They don't need to change anything: that's coexistence.
-
-# COMMAND ----------
-
-# MAGIC %pip install -q pymssql
-# MAGIC %restart_python
+# MAGIC their database** as `dbo.retention_targets` using Spark's built-in **`sqlserver`** data source. No drivers to
+# MAGIC install, and the password comes from the secret scope. The team doesn't change anything: that's coexistence.
 
 # COMMAND ----------
 
@@ -16,48 +12,43 @@
 
 # COMMAND ----------
 
-import pymssql
+from pyspark.sql import functions as F
 
-COLUMNS = [("user_id", "NVARCHAR(36)"), ("firstname", "NVARCHAR(100)"), ("lastname", "NVARCHAR(100)"),
-           ("country", "NVARCHAR(20)"), ("canal", "NVARCHAR(20)"), ("order_count", "INT"),
-           ("total_amount", "DECIMAL(12,2)"), ("days_since_last_activity", "INT"),
-           ("churn_probability", "DECIMAL(6,4)"), ("offer_tier", "NVARCHAR(10)"), ("retention_message", "NVARCHAR(MAX)")]
-cols = [c for c, _ in COLUMNS]
-pdf = spark.table(f"{FQ}.retention_targets").select(*cols).toPandas()
-pdf = pdf.astype(object).where(pdf.notna(), None)          # NaN → NULL
-rows = [tuple(r) for r in pdf.itertuples(index=False)]
-print(f"{len(rows)} retention targets to publish")
+sql_opts = {"host": SQL_HOST, "port": "1433", "database": SQL_DB, "user": SQL_USER,
+            "password": dbutils.secrets.get(SECRET_SCOPE, "sql_password")}
 
-conn = pymssql.connect(server=SQL_HOST, user=SQL_USER, database=SQL_DB, port=1433, tds_version="7.4",
-                       password=dbutils.secrets.get(SECRET_SCOPE, "sql_password"))
-cur = conn.cursor()
-cur.execute("IF OBJECT_ID('dbo.retention_targets') IS NOT NULL DROP TABLE dbo.retention_targets")
-cur.execute(f"CREATE TABLE dbo.retention_targets ({', '.join(f'{c} {t}' for c, t in COLUMNS)}, "
-            "loaded_at DATETIME2 DEFAULT SYSUTCDATETIME())")
-batch = 2000 // len(cols)                                    # SQL Server: max 2100 parameters per statement
-for i in range(0, len(rows), batch):
-    chunk = rows[i:i + batch]
-    values = ", ".join(["(" + ", ".join(["%s"] * len(cols)) + ")"] * len(chunk))
-    cur.execute(f"INSERT INTO dbo.retention_targets ({', '.join(cols)}) VALUES {values}", tuple(v for r in chunk for v in r))
-conn.commit()
+targets = (spark.table(f"{FQ}.retention_targets")
+           .select("user_id", "firstname", "lastname", "country", "canal",
+                   F.col("order_count").cast("int"), F.col("total_amount").cast("decimal(12,2)"),
+                   F.col("days_since_last_activity").cast("int"), F.col("churn_probability").cast("decimal(6,4)"),
+                   "offer_tier", "retention_message", F.current_timestamp().alias("loaded_at")))
 
-cur.execute("SELECT COUNT(*), SUM(CASE WHEN retention_message IS NOT NULL THEN 1 ELSE 0 END) FROM dbo.retention_targets")
-n, with_msg = cur.fetchone()
-cur.execute("SELECT TOP 5 firstname, lastname, country, offer_tier, total_amount, retention_message "
-            "FROM dbo.retention_targets WHERE retention_message IS NOT NULL ORDER BY total_amount DESC")
-top = cur.fetchall()
-conn.close()
-print(f"✅ Azure SQL dbo.retention_targets: {n} rows ({with_msg} with an AI message)")
-display(spark.createDataFrame([tuple(str(x) for x in r) for r in top],
-        "firstname string, lastname string, country string, offer_tier string, total_amount string, retention_message string"))
+(targets.write.format("sqlserver").options(**sql_opts)
+    .option("dbtable", "dbo.retention_targets")
+    .option("createTableColumnTypes",
+            "user_id NVARCHAR(36), firstname NVARCHAR(100), lastname NVARCHAR(100), country NVARCHAR(20), "
+            "canal NVARCHAR(20), offer_tier NVARCHAR(10), retention_message NVARCHAR(MAX)")
+    .mode("overwrite").save())
+print(f"✅ wrote {targets.count()} rows to Azure SQL dbo.retention_targets")
+
+# COMMAND ----------
+
+# MAGIC %md ### Read it back from Azure SQL (proof that it landed in the ERP database)
+
+# COMMAND ----------
+
+display(spark.read.format("sqlserver").options(**sql_opts)
+        .option("dbtable", "(SELECT TOP 5 firstname, lastname, country, offer_tier, total_amount, retention_message "
+                           "FROM dbo.retention_targets WHERE retention_message IS NOT NULL ORDER BY total_amount DESC) t")
+        .load())
 
 # COMMAND ----------
 
 # MAGIC %md
-# MAGIC ### Check it from the Azure side
-# MAGIC Azure portal → SQL database → **Query editor**:
+# MAGIC ### Check it from the Azure side too
+# MAGIC Azure portal → your SQL database → **Query editor** (login `c360admin`):
 # MAGIC ```sql
 # MAGIC SELECT TOP 10 firstname, lastname, country, offer_tier, total_amount, retention_message
 # MAGIC FROM dbo.retention_targets ORDER BY total_amount DESC;
 # MAGIC ```
-# MAGIC 🎉 **Workshop complete.** When you're done, run `99_cleanup`, then `./teardown.sh` in Cloud Shell.
+# MAGIC 🎉 **Workshop complete.** When you're done: run `99_cleanup`, then `./teardown.sh` in Cloud Shell.
