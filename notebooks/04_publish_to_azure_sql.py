@@ -25,9 +25,7 @@ targets = (spark.table(f"{FQ}.retention_targets")
 
 (targets.write.format("sqlserver").options(**sql_opts)
     .option("dbtable", "dbo.retention_targets")
-    .option("createTableColumnTypes",
-            "user_id NVARCHAR(36), firstname NVARCHAR(100), lastname NVARCHAR(100), country NVARCHAR(20), "
-            "canal NVARCHAR(20), offer_tier NVARCHAR(10), retention_message NVARCHAR(MAX)")
+    .option("truncate", "true")        # re-runs keep the table (and its grants); first run creates it
     .mode("overwrite").save())
 print(f"✅ wrote {targets.count()} rows to Azure SQL dbo.retention_targets")
 
